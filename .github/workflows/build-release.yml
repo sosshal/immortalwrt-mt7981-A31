@@ -11,6 +11,11 @@
 
 name: 🧩 固件编译
 
+# 同一时刻只跑一个构建任务，新的 push 会自动取消旧的，避免重复消耗 6 小时额度
+concurrency:
+  group: a31-firmware-build
+  cancel-in-progress: true
+
 on:
   # 远程触发（repository_dispatch，client_payload 可传 BUILD_MODE/HOST_NAME/LAN_IP/ROOT_PASSWORD）
   repository_dispatch:
@@ -195,26 +200,44 @@ jobs:
       id: compile
       run: |
         cd openwrt
-        make defconfig
-        make download -j8 || make download -j1
-        find dl -size -1024c -exec rm -f {} \;
-        case "$BUILD_MODE" in
-          toolchain_only*)
-            echo "TOOLCHAIN_ONLY=1" >> $GITHUB_ENV
-            make -j$(nproc) toolchain/install
-            ;;
-          standard*)
-            make -j2 || make -j1 || make -j1 V=s
-            ;;
-          *)
-            echo "⚡ accelerated build with $(nproc) jobs"
-            make -j$(nproc) || make -j1 || make -j1 V=s
-            ;;
-        esac
+        set -o pipefail
+        (
+          make defconfig
+          make download -j8 || make download -j1
+          find dl -size -1024c -exec rm -f {} \;
+          case "$BUILD_MODE" in
+            toolchain_only*)
+              echo "TOOLCHAIN_ONLY=1" >> $GITHUB_ENV
+              make -j$(nproc) toolchain/install
+              ;;
+            standard*)
+              make -j2 || make -j1 || make -j1 V=s
+              ;;
+            *)
+              echo "⚡ accelerated build with $(nproc) jobs"
+              make -j$(nproc) || make -j1 || make -j1 V=s
+              ;;
+          esac
+        ) 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
         echo "status=success" >> $GITHUB_OUTPUT
         grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
         [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+
+    - name: 失败时保存构建日志
+      if: ${{ failure() && steps.compile.outcome == 'failure' && !cancelled() }}
+      run: |
+        tail -n 500 "$GITHUB_WORKSPACE/build.log" > "$GITHUB_WORKSPACE/build-failure-tail.log" 2>/dev/null || echo "no build log" > "$GITHUB_WORKSPACE/build-failure-tail.log"
+        echo "=== 错误摘要 ===" || true
+        grep -nE "ERROR:|Error [0-9]+|failed to build|No rule to make|Segmentation fault" "$GITHUB_WORKSPACE/build.log" | tail -n 40 || true
+
+    - name: 上传失败日志到 Actions 产物
+      uses: actions/upload-artifact@v4
+      if: ${{ failure() && steps.compile.outcome == 'failure' && !cancelled() }}
+      with:
+        name: A31-build-failure-log
+        path: build-failure-tail.log
+        if-no-files-found: warn
 
     - name: 检查磁盘占用
       if: ${{ !cancelled() }}
