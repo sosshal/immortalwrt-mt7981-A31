@@ -1,9 +1,8 @@
 # ===============================================================================
 # Custom Build Configuration
-# ------------------------------------------------------------------------------
-# Project   : ImmortalWrt for MT7981 (Philips HY3000)
-# Repository: https://github.com/MomoFlora/immortalwrt-mt7981-konka_komi-a31
-# Maintainer: Zhao Wenwen
+# -------------------------------------------------------------------------------
+# Project   : ImmortalWrt for MT7981 (Konka KOMI A31)
+# Repository: https://github.com/sosshal/immortalwrt-mt7981-A31
 #
 # Description:
 #   Customized build pipeline based on P3TERX Actions-OpenWrt,
@@ -13,16 +12,16 @@
 name: 🧩 固件编译
 
 on:
-# 远程触发按钮
+  # 远程触发（repository_dispatch，client_payload 可传 BUILD_MODE/HOST_NAME/LAN_IP/ROOT_PASSWORD）
   repository_dispatch:
-    
-# 手动触发
+
+  # 手动触发
   workflow_dispatch:
     inputs:
       BUILD_MODE:
         description: '构建模式选择（Build mode selection）'
         required: true
-        default: 'accelerated'
+        default: 'accelerated（加速构建）'
         type: choice
         options:
           - 'standard（普通构建）'
@@ -32,7 +31,7 @@ on:
         description: '主机名称 （Host Name）'
         required: true
         default: 'ZeroWrt'
-        type: string          
+        type: string
       LAN_IP:
         description: 'LAN IP 地址 （LAN IPv4 Address）'
         required: true
@@ -44,7 +43,15 @@ on:
         default: ''
         type: string
 
-# 定时触发编译
+  # 提交工作流或配置时自动编译一次
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/build-release.yml'
+      - 'konka_komi-a31/**'
+
+  # 每月 1 日 16:00 UTC（北京时间 00:00）定时编译
   schedule:
     - cron: '0 16 1 * *'
 
@@ -53,15 +60,16 @@ env:
   REPO_BRANCH: openwrt-24.10-6.6
   FEEDS_CONF: konka_komi-a31/feeds.conf.default
   CONFIG_FILE: konka_komi-a31/konka_komi-a31.config
-  DIY_P1_SH: diy-part1.sh
-  DIY_P2_SH: diy-part2.sh
-  UPLOAD_FIRMWARE: true
-  UPLOAD_RELEASE: true
+  BUILD_SH: konka_komi-a31/build.sh
+  UPLOAD_FIRMWARE: 'true'
+  UPLOAD_RELEASE: 'true'
   TZ: Asia/Shanghai
 
 jobs:
   Build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     if: ${{ github.event.repository.owner.id == github.event.sender.id }}
 
     steps:
@@ -78,45 +86,41 @@ jobs:
         echo "📊 CPU:"
         echo "   $(grep 'model name' /proc/cpuinfo | head -1 | awk -F ': ' '{print $2}')"
         echo "   ⚡ Speed: $(grep 'cpu MHz' /proc/cpuinfo | head -1 | awk -F ': ' '{print $2}') MHz"
-        echo "   🔢 Cores: $(grep processor /proc/cpuinfo | wc -l)"    
+        echo "   🔢 Cores: $(grep processor /proc/cpuinfo | wc -l)"
         echo ""
         echo "💾 Memory:"
         free -h | awk '/^Mem:/ {print "   Total: " $2, "| Used: " $3, "| Free: " $4}'
-        free -h | awk '/^Swap:/ {print "   Swap:  " $2, "| Used: " $3, "| Free: " $4}'    
+        free -h | awk '/^Swap:/ {print "   Swap:  " $2, "| Used: " $3, "| Free: " $4}'
         echo ""
         echo "💿 Storage:"
-        df -Th / /mnt 2>/dev/null | awk 'NR==1 {print "   " $0} NR>1 {print "   " $0}'    
-        echo ""
-        echo "🐧 System:"
-        lsb_release -a 2>/dev/null | awk '{print "   " $0}'
-        echo ""
-        echo "🔧 Kernel:"
-        echo "   $(uname -a)"    
+        df -Th / /mnt 2>/dev/null || true
         echo "════════════════════════════════════════════════════════"
-          
+
     - name: 初始化构建环境
-      id: init
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
         docker rmi -f $(docker images -q) 2>/dev/null || true
         [[ -n "${AGENT_TOOLSDIRECTORY}" ]] && sudo rm -rf "${AGENT_TOOLSDIRECTORY}"
-        sudo rm -rf /usr/share/dotnet /usr/local/lib/android 2>/dev/null
-        sudo swapoff -a
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+        sudo swapoff -a || true
         sudo rm -f /swapfile /mnt/swapfile
         sudo -E apt-get -y update
         sudo -E apt-get -y purge azure-cli ghc* zulu* llvm* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
-        sudo -E apt-get -y install $(curl -fsSL https://ophub.org/ubuntu2404-make-openwrt-depends)
+        DEPS=$(curl -fsSL --max-time 30 https://ophub.org/ubuntu2404-make-openwrt-depends || true)
+        if [ -z "$DEPS" ]; then
+          DEPS="ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs unzip upx-ucl vim wget xmlto xxd zlib1g-dev"
+        fi
+        sudo -E apt-get -y install $DEPS
         sudo -E systemctl daemon-reload
         sudo -E apt-get -y autoremove --purge
-        sudo -E apt-get clean
-        sudo sed -i '/NVM_DIR/d;/skel/d' /root/{.bashrc,.profile}
-        sudo rm -rf ~/{.cargo,.dotnet,.rustup}
+        sudo -E apt-get -y clean
+        sudo sed -i '/NVM_DIR/d;/skel/d' /root/.bashrc /root/.profile 2>/dev/null || true
+        sudo rm -rf /root/.cargo /root/.dotnet /root/.rustup 2>/dev/null || true
         sudo -E timedatectl set-timezone "${TZ:-Etc/UTC}"
         sudo -E ntpdate ntp.ubuntu.com 0.pool.ntp.org || true
         sudo -E timedatectl set-ntp true
         date -u
-        timedatectl status || true
 
     - name: 创建虚拟磁盘以扩展存储
       run: |
@@ -135,8 +139,124 @@ jobs:
         sudo mount /dev/github/runner /builder
         sudo chown -R runner:runner /builder
         df -Th
-  
 
-        
+    - name: 克隆源码
+      working-directory: /builder
+      run: |
+        git clone --depth=1 -b "$REPO_BRANCH" "$REPO_URL" openwrt
+        ln -sfn /builder/openwrt "$GITHUB_WORKSPACE/openwrt"
+        df -hT /builder
 
+    - name: 加载 feeds 配置
+      run: |
+        cp -f "$FEEDS_CONF" openwrt/feeds.conf.default
+        cat openwrt/feeds.conf.default
 
+    - name: 更新并安装 feeds
+      run: |
+        cd openwrt
+        ./scripts/feeds update -a
+        ./scripts/feeds install -a
+
+    - name: 加载固件配置并应用定制脚本
+      run: |
+        cp -f "$CONFIG_FILE" openwrt/.config
+        mkdir -p openwrt/package/new
+        cd openwrt
+        bash "$GITHUB_WORKSPACE/$BUILD_SH"
+
+    - name: 应用构建参数
+      env:
+        HOST_NAME: ${{ inputs.HOST_NAME || github.event.client_payload.HOST_NAME || 'ZeroWrt' }}
+        LAN_IP: ${{ inputs.LAN_IP || github.event.client_payload.LAN_IP || '10.0.0.1' }}
+        ROOT_PASSWORD: ${{ inputs.ROOT_PASSWORD || github.event.client_payload.ROOT_PASSWORD || '' }}
+        BUILD_MODE: ${{ inputs.BUILD_MODE || github.event.client_payload.BUILD_MODE || 'accelerated' }}
+      run: |
+        echo "BUILD_MODE=$BUILD_MODE" >> $GITHUB_ENV
+        echo "HOST_NAME=$HOST_NAME" >> $GITHUB_ENV
+        echo "LAN_IP=$LAN_IP" >> $GITHUB_ENV
+        cd openwrt
+        if [ -n "$HOST_NAME" ]; then
+          sed -i "s/'ImmortalWrt'/'$HOST_NAME'/g" package/base-files/files/bin/config_generate || true
+          printf '%s\n' "$HOST_NAME" > package/base-files/files/etc/hostname
+        fi
+        if [ -n "$LAN_IP" ]; then
+          sed -i "s/192\.168\.1\.1/$LAN_IP/g; s/192\.168\.6\.1/$LAN_IP/g" package/base-files/files/bin/config_generate || true
+        fi
+        if [ -n "$ROOT_PASSWORD" ]; then
+          HASH=$(openssl passwd -1 "$ROOT_PASSWORD" | sed 's/[&|]/\\&/g')
+          sed -i "s|^root::|root:$HASH:|" package/base-files/files/etc/shadow
+          echo "ROOT_PASSWORD=已设置" >> $GITHUB_ENV
+        else
+          echo "ROOT_PASSWORD=（留空，保持默认无密码）" >> $GITHUB_ENV
+        fi
+
+    - name: 下载依赖并编译固件
+      id: compile
+      run: |
+        cd openwrt
+        make defconfig
+        make download -j8 || make download -j1
+        find dl -size -1024c -exec rm -f {} \;
+        case "$BUILD_MODE" in
+          toolchain_only*)
+            echo "TOOLCHAIN_ONLY=1" >> $GITHUB_ENV
+            make -j$(nproc) toolchain/install
+            ;;
+          standard*)
+            make -j2 || make -j1 || make -j1 V=s
+            ;;
+          *)
+            echo "⚡ accelerated build with $(nproc) jobs"
+            make -j$(nproc) || make -j1 || make -j1 V=s
+            ;;
+        esac
+        echo "status=success" >> $GITHUB_OUTPUT
+        grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
+        [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
+        echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
+
+    - name: 检查磁盘占用
+      if: ${{ !cancelled() }}
+      run: df -hT
+
+    - name: 整理固件文件
+      id: organize
+      if: ${{ steps.compile.outputs.status == 'success' && env.TOOLCHAIN_ONLY != '1' && env.UPLOAD_FIRMWARE == 'true' && !cancelled() }}
+      run: |
+        cd openwrt/bin/targets/*/*
+        rm -rf packages
+        echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+        echo "status=success" >> $GITHUB_OUTPUT
+        ls -lh
+
+    - name: 上传固件到 Actions 产物
+      uses: actions/upload-artifact@v4
+      if: ${{ steps.organize.outputs.status == 'success' && !cancelled() }}
+      with:
+        name: A31-firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE }}/*
+        if-no-files-found: error
+
+    - name: 生成 Release 标签
+      id: tag
+      if: ${{ steps.organize.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled() }}
+      run: |
+        echo "release_tag=A31-$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
+        echo "status=success" >> $GITHUB_OUTPUT
+
+    - name: 发布固件到 Release
+      uses: softprops/action-gh-release@v2
+      if: ${{ steps.tag.outputs.status == 'success' && !cancelled() }}
+      with:
+        tag_name: ${{ steps.tag.outputs.release_tag }}
+        name: KOMI A31 固件 ${{ steps.tag.outputs.release_tag }}
+        body: |
+          ImmortalWrt MT7981 Konka KOMI A31 自动编译固件
+
+          - 源码：padavanonly/immortalwrt-mt798x-6.6（${{ env.REPO_BRANCH }}）
+          - 主机名：${{ env.HOST_NAME }}
+          - LAN IP：${{ env.LAN_IP }}
+          - Root 密码：${{ env.ROOT_PASSWORD }}
+          - 构建模式：${{ env.BUILD_MODE }}
+        files: ${{ env.FIRMWARE }}/*
